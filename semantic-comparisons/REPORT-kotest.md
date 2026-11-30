@@ -3,150 +3,91 @@
 | | Baseline build | Provider API branch build |
 |---|---|---|
 | Code | baseline commit `d285691bc` ("Upgrade Baseline Gradle") | migration branch tip `257cf363d` (`gradle-10-migration/20260618-0925-g951-to-PAPI-20260609`) |
-| Gradle | `9.9.2` (release, via the wrapper) | `9.9.0-20261124151743+0000` (built from the Provider API migration branch, revision `8779a723`) |
+| Gradle | `9.9.2` (release) | `10.0.0-20261126124457+0000` (built from the Provider API migration branch, revision `018f16a2641`) |
 | JVM | Temurin 21.0.11 | Temurin 21.0.11 |
-| Tasks in graph | 4,046 (root build), 14 (`buildSrc`) | 4,046 (root build), 14 (`buildSrc`) |
+| Tasks in graph | 4,046 (root), 14 (`buildSrc`) | 4,046 (root), 14 (`buildSrc`) |
 | Build result | passed | passed |
 
-Both builds ran `clean assemble --no-scan --no-build-cache --no-configuration-cache` with `skip-kotlin-metadata-check.init.gradle` and `task-dump.init.gradle`; the JSON dumps were then compared. kotest has a `buildSrc` and no included builds, so there are two dumps per side.
+**The published BOM is broken on the Provider API branch build**, outside what `assemble` runs: unchanged `buildSrc` code builds each BOM coordinate with a string template over `MavenPublication.groupId`/`artifactId`/`version`, which are now `Property<String>`, so the generated `kotest-bom` POM has 1 dependency, `property 'groupId':property 'artifactId':property 'version'`, instead of 74 (`API-RECOMPILE`). No root-build input value differs, and every root-build product that differs at the same checkout path follows from the migration's own edits or the Gradle version string.
 
-**Read this first**
-
-- **One real behaviour change was found, outside what `assemble` exercises: the published BOM is broken on the Provider API branch build.** `buildSrc` builds each BOM coordinate with a string template over `MavenPublication.groupId` / `artifactId` / `version`. Those are now `Property<String>`, the template still compiles, and it yields the literal text `property 'groupId':property 'artifactId':property 'version'`. The generated `kotest-bom` POM has 1 bogus dependency instead of 74. The migration did not touch this code. See "BOM coordinates".
-- **Everything `assemble` produces is otherwise equivalent.** When the Provider API branch build is run at the same absolute path as the baseline build, all 780 `.klib` files, all 3 `.aar` files, 432 of 435 jars and 4,074 of 4,327 class files are byte-identical. Every file that is not identical is accounted for by one of three causes: source the migration edited, a workaround the migration branch carries, or the Gradle version string.
-- The workaround `skip-kotlin-metadata-check.init.gradle` is applied to both builds. Without it both fail alike at `:kotest-framework:kotest-framework-plugin-gradle:compileKotlin` (`no-workaround/*.log`).
-- The migration branch carries a second, one-sided workaround: `instrumentCode = false` in `kotest-intellij-plugin`. It makes `:kotest-intellij-plugin:instrumentCode` skip. This is the only task outcome that differs.
-- The baseline worktree has one local edit: the wrapper points at 9.9.2 (`distributionUrl` and the official `distributionSha256Sum`).
-- Comparing the two worktrees directly shows 3,173 differing output files. 2,750 of them differ only because Kotlin and Android tooling embed the absolute project path; the same files differ when the baseline is built twice at two paths. See "Control runs".
+Both builds ran `clean assemble --no-scan --no-build-cache --no-configuration-cache -I skip-kotlin-metadata-check.init.gradle -I task-dump.init.gradle`, each with its distribution's `bin/gradle`; the metadata-check workaround is applied to both sides (whether it is still needed was not re-checked). `buildSrc/build` was deleted on both sides first, since `clean` does not reach `buildSrc`. The project makes `:assemble` depend on `:updateDaemonJvm`, which resolves toolchain download URLs over the network. Kotlin/Native, Kotlin/JS and Android tooling embed the absolute checkout path in their outputs, so the Provider API branch build was also run at the baseline's path (see "Same-path build").
 
 ## Summary
 
 | Area | Result |
 |---|---|
-| Task graph | Same 4,046 tasks, same types, same `dependsOn` edges, same execution order |
-| Task outcomes | Same, except `:kotest-intellij-plugin:instrumentCode`: executed → skipped (migration branch workaround) |
-| Compiled classes | 4,327 class files; 4,074 byte-identical. The 253 others: 35 in the Gradle plugin module the migration edited, 218 instrumented classes no longer produced |
-| Kotlin libraries | 780 `.klib` files, all byte-identical at the same path |
-| Jars and AARs | 432 of 435 jars and 3 of 3 AARs byte-identical at the same path |
-| `buildSrc` | Not edited by the migration; 8 of 815 class files compile differently because the Gradle API they call changed |
-| BOM (not part of `assemble`) | **Broken**: 74 dependency constraints → 1 bogus one |
-
-## BOM coordinates
-
-`buildSrc/src/main/kotlin/kotest-publishing-conventions.gradle.kts`, line 169, unchanged by the migration:
-
-```kotlin
-"${this@publication.groupId}:${this@publication.artifactId}:${this@publication.version}"
-```
-
-| | Baseline build | Provider API branch build |
-|---|---|---|
-| Bytecode of the template | concatenates three `String` values | concatenates three `Property` objects |
-| Coordinates logged by `:kotest-bom` | `io.kotest:kotest-common-jvm:6.99.99-LOCAL`, … (74) | `property 'groupId':property 'artifactId':property 'version'` (1) |
-| `<dependency>` entries in the generated POM | 74 | 1, with `<groupId>property 'groupId'</groupId>` |
-
-Verified by running `:kotest-bom:generatePomFileForKotestBomPublication` on both sides (`bom-check/`). The task succeeds on both; nothing fails or warns. The fix is `.get()` on each of the three properties.
-
-This was found through the `buildSrc` dump (a class file that differs although its source does not), not through the root build's dump, where `assemble` never runs the POM task.
+| Task graph | Same 4,046 tasks (root) and 14 (`buildSrc`), same types, same dependency edges, same planned order |
+| Task outcomes | Same on every task except `:kotest-intellij-plugin:instrumentCode`: executed → skipped (`WORKAROUND`) |
+| Differing tasks | 1,357 of 4,046 (root), 1,177 of them only because the checkout path differs (`CHECKOUT-PATH`); 7 of 14 (`buildSrc`); none added or removed |
+| Build code changed by the migration | 2 files (+18/−9), see "Migrated build logic" |
+| Task inputs | Root: no value differs; 4,031 values in 1,011 tasks were read through the eager-getter adapters. `buildSrc`: the core plugin list passed to the Kotlin DSL accessor generator (`CORE-PLUGINS`) and the implicit-imports compiler argument (`IMPLICIT-IMPORTS`) differ; 33 values in 3 tasks were read through the adapters |
+| Compiled classes | Root: 4,075 of 4,327 class files identical. The others: 218 instrumented classes not produced (`WORKAROUND`), 34 classes of the edited `kotest-framework-plugin-gradle` module (`MIGRATED`). `buildSrc`: 6 classes compile differently from unchanged source (`API-RECOMPILE`), including the BOM template; the generated plugin accessors move to a differently named package (`CORE-PLUGINS`) |
+| Kotlin libraries | 737 of 780 `.klib` files identical; the other 43 embed the checkout path and are identical at the same path (`CHECKOUT-PATH`) |
+| Jars and AARs | 432 of 435 jars and all 3 AARs identical. `kotest-framework-plugin-gradle` jar and sources jar (`MIGRATED`); `kotest-intellij-plugin` base jar, only `MANIFEST.MF` (`GRADLE-VERSION`) |
+| Other outputs | Kotlin `last-build.bin` of 84 tasks (`KT-STATE`); Android manifest-merger reports and resource state (`RUN-VARIANCE`); Android blame and path-map files (`GRADLE-VERSION`) |
+| BOM (outside `assemble`) | **Broken**: `:kotest-bom:generatePomFileForKotestBomPublication` writes 1 bogus dependency instead of 74 |
 
 ## Migrated build logic
 
-| Edit | Effect seen in the dumps |
+| Edit | Task | In the `assemble` graph? | Result |
+|---|---|---|---|
+| `KotestPlugin.kt` (`kotest-framework-plugin-gradle`): `includePatterns`/`commandLineIncludePatterns` read with `.get()`; `clear()` → `set(emptySet())`; `isFailOnNoMatchingTests`/`isIgnoreExitValue` → property assignment | compiled in `:kotest-framework:kotest-framework-plugin-gradle:compileKotlin` | compiled yes, run **no** | 34 classes, the jar and the sources jar differ. The plugin's code runs when a consuming build runs tests; not exercised. |
+| `instrumentCode = true` → `false` (`kotest-intellij-plugin/build.gradle.kts`), because the IntelliJ Platform plugin's instrumentation failed on the ASM bundled in the targeted distribution | `:kotest-intellij-plugin:instrumentCode` | yes | Skipped; its 218 instrumented classes and `kotest-intellij-plugin.kotlin_module` are not produced. The base jar's 278 entries are identical except `MANIFEST.MF`. Whether instrumentation works with this branch build was **not checked**. |
+
+## Basis
+
+Mnemonics are defined in the [index](README.md#reason-mnemonics).
+
+| Mnemonic | Basis |
 |---|---|
-| `KotestPlugin.kt` in `kotest-framework-plugin-gradle`: `includePatterns` / `commandLineIncludePatterns` read with `.get()`, `clear()` → `set(emptySet())`, `isFailOnNoMatchingTests` / `isIgnoreExitValue` → property assignment | `compileKotlin` of that module: 35 of its class files differ, as do its jar and sources jar. No other module is affected. |
-| `kotest-intellij-plugin/build.gradle.kts`: `instrumentCode = true` → `false` | `instrumentCode` skipped, its 218 instrumented classes absent. The `jar` task's 278 entries are identical apart from `META-INF/MANIFEST.MF`. |
+| `API-RECOMPILE` | `buildSrc`, unchanged source, verified with `javap -c -p`. `Kotest_publishing_conventions_gradle$9$1$2$1$1`: `MavenPublication.getGroupId/ArtifactId/Version` return `Property`, and the string template concatenates the three `Property` objects (`makeConcatWithConstants(Property, Property, Property)`). Running `:kotest-bom:generatePomFileForKotestBomPublication` on both sides: 74 `<dependency>` entries in the baseline build's POM, 1 in the Provider API branch build's, with `<groupId>property 'groupId'</groupId>`; the task succeeds on both. The fix is `.get()` on each property. `Kotest_base_gradle$2` (`preserveFileTimestamps`/`reproducibleFileOrder` assigned through `assign`; jars identical), `Kotlin_conventions_gradle$2$1` (`failOnNoMatchingTests` through `assign`), `Kotlin_conventions_gradle$2`, `Kotest_jvm_conventions_gradle$5`, `Kotest_junit4_conventions_gradle$5` (`Test.getJvmArgumentProviders()` returns `ListProperty`): their runtime effect, outside `assemble`, was **not checked**. |
+| `CORE-PLUGINS` | `buildSrc` `:generateExternalPluginSpecBuilders`: the input `pluginEntries` lists `org.gradle.groovy-gradle-plugin` in the baseline build only. Verified from the dumps. The generated `PluginSpecBuilders.kt` loses that accessor, and the accessor classes are generated into a package named by a hash of the list (`_b5a15ee…` vs `_9cba30f…`); verified with `javap -c -p`: 17 classes in each package, identical once the package name is normalized except `PluginSpecBuildersKt`, which lacks `getGroovy-gradle-plugin`. `Kotest_base_gradle`, `Kotest_publishing_conventions_gradle` and their plugins-block classes differ only in that package name. The plugin exists in both distributions (on the branch its implementation moved, commit "Move precompiled Groovy script plugins to dsl platform"); why it is not in the list was **not checked**. |
+| `IMPLICIT-IMPORTS` | `buildSrc` `:compileKotlin`, `:compilePluginsBlocks`: `freeCompilerArgs` differ only in `-Xscript-resolver-environment=kotlinDslImplicitImports=…`. Verified from the dumps. |
+| `MIGRATED` | `KotestPlugin.kt` is the only differing source input. `zipfile`: the module jar has the same 62 entries, 34 classes differ; the sources jar differs only in `KotestPlugin.kt`. Also the module's Kotlin incremental caches and classpath snapshot. |
+| `WORKAROUND` | `:kotest-intellij-plugin:instrumentCode`: outcome, the 219 output files, and the `javaCompilerConfiguration` input (10 jars), which is not resolved when the task is skipped. Verified from the dumps. |
+| `CHECKOUT-PATH` | 1,177 root tasks differ only in the two-worktree comparison and not at all when the Provider API branch build runs at the baseline's path: 558 `KotlinNativeCompile`, 279 `DefaultTask`, 202 `MetadataDependencyTransformationTask`, 86 `KspAATask`, 43 `Jar`, 6 `ExportKotlinProjectDataTask`, 3 `ProcessResources`; none by an input value. Their 865 differing output files: 386 `.json` files identical once the checkout path is normalized (verified on all 386); 433 `.knf` files that embed the checkout path in binary form; 43 `.klib` archives with the same entries, differing only in their `.knf` files and the `serializedIrFileFingerprints` of the manifest. The same applies to path-dependent files of 180 other tasks (Kotlin incremental caches, `compiledDirectory`). |
+| `KT-STATE` | `last-build.bin` of 84 Kotlin compile tasks (43 `Kotlin2JsCompile`, 41 `KotlinCompile`). Differs on the same 84 tasks between two baseline runs. |
+| `RUN-VARIANCE` | 3 Android manifest-merger reports, 3 `compile-file-map.properties` of `MergeResources`, and the output directories of 2 `ProcessResources` tasks. Differ between two baseline runs too. |
+| `GRADLE-VERSION` | `:kotest-intellij-plugin:generateManifest` and the base jar: `Created-By: Gradle 9.9.2` vs `Created-By: Gradle 10.0.0-…` (`diff`; `zipfile`). Android `mergeReleaseResources` (131 blame files, `merger.xml`), `mapReleaseSourceSetPaths` (`file-map.txt`) and `verifyReleaseResources` (5 transformed AndroidX resource directories): paths under `caches/<Gradle version>/transforms/<hash>/`. Verified on `values.json`, `merger.xml` (17 such paths each side) and `file-map.txt` (42): the version and the transform hashes differ, and in `values.json` the entry order follows them. The other blame files were not individually checked. |
+| `GRADLE-LIBS` | The Gradle API jars (`gradle-api`, `gradle-kotlin-dsl*`, installation beacon) on the classpaths of `kotest-framework-plugin-gradle` (`compileJava`, `javadoc`, the `compileKotlin` classpath snapshot) and of the `buildSrc` compile tasks. Verified by path. |
+| `UPSTREAM` | 79 `*Classes` tasks whose input is a Kotlin compile task's `cacheable` directory (which contains `last-build.bin`); `buildSrc`: the accessor sources and compiled plugins blocks as inputs, the Kotlin incremental caches and classpath snapshots, `buildSrc.jar`. Verified by path. |
 
-Not exercised: the edited plugin code runs when a consuming build executes tests, which `assemble` does not do. Its behaviour was not compared.
+## Same-path build
 
-## `buildSrc`: unedited source that compiles differently
+Kotlin/Native, Kotlin/JS and Android outputs embed the absolute checkout path, and the two worktrees are at different paths. To separate that from the distribution, the Provider API branch build was run a second time with the two worktree directories swapped, so it ran at the baseline's path. Against the baseline build, 186 root tasks differ: the 180 classified above under every mnemonic except `CHECKOUT-PATH`, plus 6 whose state came from the swapped worktree's earlier build (`DISK-STATE`: 4 Android ProGuard merge tasks executed instead of up-to-date, and output differences of 2 `ProcessResources` tasks that differ between two baseline runs too). All 780 `.klib` files are then identical. In `buildSrc`, the same 7 tasks differ as in the two-worktree comparison.
 
-| Class | Call that changed | Effect |
+## Task graph
+
+No differences: same 4,046 root tasks and 14 `buildSrc` tasks, same types, same `dependsOn` edges, same planned order. Outcomes are the same except `:kotest-intellij-plugin:instrumentCode` (`WORKAROUND`).
+
+## Differences, root build
+
+Each row is one kind of difference; the count is the number of tasks showing it. A task can appear in more than one row.
+
+| Task type | Difference | Tasks | Reason |
+|---|---|---|---|
+| `KotlinNativeCompile`, `DefaultTask`, `MetadataDependencyTransformationTask`, `KspAATask`, `Jar`, `ExportKotlinProjectDataTask`, `ProcessResources` | `.knf`, `.klib` and `.json` files, as outputs and as inputs of later tasks | 1,177 | `CHECKOUT-PATH` |
+| Kotlin compile tasks | path-dependent incremental caches and `compiledDirectory` files | 180 of the others | `CHECKOUT-PATH` |
+| `Kotlin2JsCompile`, `KotlinCompile` | output `last-build.bin` | 84 | `KT-STATE` |
+| `DefaultTask` (`*Classes`) | input: the compile task's `cacheable` directory | 79 | `UPSTREAM` |
+| `KotlinCompile`, `Jar` (`kotest-framework-plugin-gradle`) | source `KotestPlugin.kt`, 34 classes, incremental caches, jar, sources jar | 3 | `MIGRATED` |
+| `JavaCompile`, `Javadoc`, `KotlinCompile` (`kotest-framework-plugin-gradle`) | Gradle API jars on the classpath | 3 | `GRADLE-LIBS` |
+| `InstrumentCodeTask` | executed → skipped; 219 outputs; `javaCompilerConfiguration` | 1 | `WORKAROUND` |
+| `GenerateManifestTask`, `Jar` (`kotest-intellij-plugin`) | `Created-By` in `MANIFEST.MF` | 2 | `GRADLE-VERSION` |
+| `MergeResources`, `MapSourceSetPathsTask`, `VerifyLibraryResourcesTask` | paths under the version-specific cache directory | 3 | `GRADLE-VERSION` |
+| `ProcessLibraryManifest`, `MergeResources`, `ProcessResources` | merger reports, `compile-file-map.properties`, resource directories | 8 | `RUN-VARIANCE` |
+
+Union of the rows: 1,357 tasks.
+
+## Differences, `buildSrc`
+
+7 of the 14 tasks are identical (`:checkKotlinCompilerVersion`, `:checkKotlinGradlePluginConfigurationErrors`, `:classes`, `:extractPrecompiledScriptPluginPlugins`, `:generateScriptPluginAdapters`, `:pluginDescriptors`, `:processResources`).
+
+| Task | Difference | Reason |
 |---|---|---|
-| `Kotest_publishing_conventions_gradle$9$1$2$1$1` | `MavenPublication.getGroupId/ArtifactId/Version` return `Property` | **Changed behaviour**, see "BOM coordinates" |
-| `Kotest_base_gradle$2` | `setPreserveFileTimestamps(false)` / `setReproducibleFileOrder(true)` → set on the property | None seen: jars are byte-identical |
-| `Kotlin_conventions_gradle$2$1` | `TestFilter.setFailOnNoMatchingTests(false)` → set on the property | Not exercised |
-| `Kotlin_conventions_gradle$2`, `Kotest_jvm_conventions_gradle$5`, `Kotest_junit4_conventions_gradle$5` | `Test.getJvmArgumentProviders()` returns `ListProperty` instead of `List` | Not exercised |
-| two `…$inlined$sam$i$org_gradle_api_Action$0` classes | no difference in the disassembled code | Not traced |
-
-## Reason mnemonics
-
-| Mnemonic | Kind | Meaning | Basis |
-|---|---|---|---|
-| `VALUE-UNSET` | Task API | A property whose eager getter returned a default now reads as unset (`null`). | The dump reads lazy properties with `getOrNull()`. `Delete.followSymlinks` is a `Property<Boolean>` with no convention; the task action applies the default with `getOrElse` (checked in the distribution's bytecode). Not a behaviour change. |
-| `MIGRATED-SOURCE` | Build logic | The file is, or is built from, source the migration edited. | The only differing source input is `KotestPlugin.kt`. |
-| `WORKAROUND` | Build logic | Consequence of `instrumentCode = false` on the migration branch. | Outcome and outputs of `:kotest-intellij-plugin:instrumentCode`. |
-| `API-REBIND` | Compilation | Unedited source compiled against a changed Gradle API. | `javap` on the 8 `buildSrc` classes. |
-| `GRADLE-VERSION` | Outputs | The file contains the Gradle version, or a path under the version-specific Gradle cache directory. | `Created-By: Gradle 9.9.2` in `MANIFEST.MF`; `…/caches/9.9.2/transforms/<hash>/…` paths in Android blame logs and compiled resources. |
-| `PROJECT-PATH` | Outputs | The file embeds the absolute path of the checkout. | Differs between two baseline builds at different paths; identical when the Provider API branch build runs at the baseline's path. |
-| `RUN-VARIANCE` | Outputs | Differs between two runs of the same build at the same path. | Second baseline run. Kotlin `last-build.bin` (84 tasks), three Android manifest-merger reports, three `compile-file-map.properties`. |
-| `UPSTREAM` | Propagation | An input differs only because it is the output of a task that already differs. | Every differing input file is such an output, or a distribution jar (see `DISTRIBUTION`). |
-| `DISTRIBUTION` | Inputs | A classpath contains the Gradle distribution's own jars. | `kotest-framework-plugin-gradle` and `buildSrc` compile against the Gradle API. |
-| `QUERY-ERROR` | Tool noise | The dump script could not read a property after the build ("resolution … without an exclusive lock"). | Same error on both sides; on 504 tasks only the exception class name differs. The unreadable property was **not compared**. |
-
-## Control runs
-
-| Comparison | Differing output files | What it shows |
-|---|---|---|
-| Baseline vs Provider API branch build, each in its own worktree | 3,173 in 769 tasks | The raw comparison |
-| Baseline vs baseline, same path (`control/dump-before-rerun.json`) | 90 in 90 tasks | `RUN-VARIANCE` |
-| Baseline vs baseline at a different path (`control/dump-before-other-path.json`) | 2,750 of the 3,173 | `PROJECT-PATH` |
-| Baseline vs Provider API branch build at the baseline's path (`control/dump-after-at-before-path.json`) | 487 in 96 tasks | What is left once the path is equal |
-
-The last row is the one the summary is based on. Its 487 files are: 84 `last-build.bin` and 6 Android report and state files, the same 90 as in the second row (`RUN-VARIANCE`); 220 for `instrumentCode` (`WORKAROUND`); 35 classes, 7 incremental-compilation files and 2 jars for the edited module (`MIGRATED-SOURCE`); 131 Android blame and path-map files, one `MANIFEST.MF` and the jar containing it (`GRADLE-VERSION`).
-
-## Differences
-
-Each row is one kind of difference; the count is the number of tasks showing it. Output rows are from the same-path comparison.
-
-### Task inputs and declared properties
-
-| Tasks | Task type | Difference | Reason |
-|---|---|---|---|
-| 456 of 456 | `Delete` | input `followSymlinks`: `false` → `null` | `VALUE-UNSET` |
-| 1 of 1 | `Javadoc` | input `options`: text form of the object changed | Tool noise: the object has no stable `toString()` |
-| 1 | `KotlinCompile` (`kotest-framework-plugin-gradle`) | `sources`: `KotestPlugin.kt` | `MIGRATED-SOURCE` |
-| 3 | `KotlinCompile`, `JavaCompile`, `Javadoc` (same module) | classpath: Gradle API and Kotlin jars of the distribution | `DISTRIBUTION` |
-| 1 | `VerifyLibraryResourcesTask` | 5 transformed AndroidX resource directories | `GRADLE-VERSION` |
-| 82 | `DefaultTask` (79), `Jar` (3) | inputs that are outputs of differing tasks | `UPSTREAM` |
-| 629 | Kotlin, KSP and Java compile tasks | property query error on both sides | `QUERY-ERROR` |
-
-### Outputs
-
-| Tasks | Task type | Difference | Reason |
-|---|---|---|---|
-| 84 | `KotlinCompile` (41), `Kotlin2JsCompile` (43) | `last-build.bin` | `RUN-VARIANCE` |
-| 6 | `ProcessLibraryManifest` (3), `MergeResources` (3) | merger reports, `compile-file-map.properties` | `RUN-VARIANCE` |
-| 1 | `:kotest-intellij-plugin:instrumentCode` | 218 classes and one `kotlin_module` no longer produced | `WORKAROUND` |
-| 1 | `KotlinCompile` (`kotest-framework-plugin-gradle`) | 35 class files, incremental-compilation state | `MIGRATED-SOURCE` |
-| 2 | `Jar` (same module: jar, sources jar) | archive content | `MIGRATED-SOURCE` |
-| 2 | `GenerateManifestTask`, `Jar` (`kotest-intellij-plugin`) | `Created-By: Gradle …` | `GRADLE-VERSION` |
-| 2 | `MergeResources`, `MapSourceSetPathsTask` | 129 blame JSON files, `merger.xml`, `file-map.txt` | `GRADLE-VERSION` |
-
-### `buildSrc`
-
-| Tasks | Task type | Difference | Reason |
-|---|---|---|---|
-| 6 | `KotlinCompile` (2), `GroovyCompile`, `JavaCompile`, `GeneratePrecompiledScriptPluginAccessors`, `Jar` | classpaths contain distribution jars | `DISTRIBUTION` |
-| 2 | `KotlinCompile` | `freeCompilerArgs`: the list of Gradle API types passed to the compiler plugin | `DISTRIBUTION` |
-| 1 | `KotlinCompile` (`compileKotlin`) | 8 of 815 class files | `API-REBIND` |
-| 1 | `Jar` | `buildSrc.jar` | `UPSTREAM` |
-
-## Limitations of this comparison
-
-- `assemble` compiles main code only. Tests, publication tasks and the IntelliJ plugin distribution were not run. The BOM defect was found only because the `buildSrc` bytecode pointed at it; other `API-REBIND` call sites marked "not exercised" were not checked at run time.
-- A property read that silently changes meaning is invisible to this method unless a task that uses the value runs. Only `buildSrc` was inspected for such call sites, and only where the bytecode differs.
-- File collections are compared as sets. A classpath with the same entries in a different order shows as identical.
-- The properties listed under `QUERY-ERROR` could not be read on either side and are not part of the comparison. Most affected tasks are `no-source` (402) or skipped (178); 49 executed.
-- 28 Kotlin/JS incremental-cache files in `kotest-property-permutations` and `kotest-property-datetime` differ in the two-worktree comparison and in neither baseline control. They are identical in the same-path comparison, so they were not traced further.
-- The Provider API branch build identifies itself as 9.9.0, the baseline build as 9.9.2; they also differ by mainline changes after the branch point.
-- The migration branch was produced against an older Provider API distribution (`g951-to-PAPI-20260609`). Whether `instrumentCode = false` is still needed on this distribution was not checked.
-
-## Files
-
-- `dump-before*.json`, `dump-after*.json`: the dumps (root build and `buildSrc`)
-- `comparison.txt`, `comparison-verbose.txt`, `comparison-buildSrc.txt`: `compare_dumps.py` output for the two-worktree comparison
-- `before.log`, `after.log`: build logs
-- `no-workaround/`: logs and dumps of both builds without the Kotlin metadata workaround (both fail)
-- `control/`: second baseline run, baseline at a different path (`other-path` worktree), Provider API branch build at the baseline's path, with logs and `comparison-same-path.txt`
-- `bom-check/`: logs and generated POMs of `:kotest-bom:generatePomFileForKotestBomPublication` on both sides
-- `run.sh`, `control/*.sh`: the invocations; `analyze.py`, `outfiles.py`, `residual.py`: the scripts that produced the counts
+| `:generateExternalPluginSpecBuilders` | input `pluginEntries`; generated `PluginSpecBuilders.kt` and implicit-imports metadata | `CORE-PLUGINS` |
+| `:compileKotlin`, `:compilePluginsBlocks` | input `PluginSpecBuilders.kt`; output: the accessor classes in a renamed package, the classes that reference it | `CORE-PLUGINS` |
+| `:compileKotlin`, `:compilePluginsBlocks` | `freeCompilerArgs`: implicit imports | `IMPLICIT-IMPORTS` |
+| `:compileKotlin` | 6 convention-plugin classes, including the BOM template | `API-RECOMPILE` |
+| `:compileKotlin`, `:compilePluginsBlocks`, `:compileJava`, `:compileGroovy`, `:generatePrecompiledScriptPluginAccessors` | Gradle API jars on the classpaths | `GRADLE-LIBS` |
+| `:generatePrecompiledScriptPluginAccessors`, `:compileKotlin`, `:compilePluginsBlocks`, `:jar` | compiled plugins blocks and accessor metadata as input; incremental caches, classpath snapshots; `buildSrc.jar` | `UPSTREAM` |

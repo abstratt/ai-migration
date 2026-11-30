@@ -9,7 +9,7 @@ Each comparison runs `clean assemble` twice on the same project:
 
 An init script dumps the task graph and every task's inputs and outputs in a form that does not depend on the Gradle version, and the two dumps are compared. Every difference is tagged with a reason mnemonic.
 
-Input values are compared by **eager-API semantics**: where a lazy property replaced an eager one, the dump reads it through the generated eager-getter adapter (`<Type>_Adapter.access_get_<accessor>`), which is what code compiled against an earlier Gradle sees. Reports marked "no" in the "Adapters" column read lazy properties directly, so an unset property shows as `null` where the eager getter returns a value (`VALUE-UNSET`).
+Input values are compared by **eager-API semantics**: where a lazy property replaced an eager one, the dump reads it through the generated eager-getter adapter (`<Type>_Adapter.access_get_<accessor>`), which is what code compiled against an earlier Gradle sees.
 
 The tools and the procedure are in the `provider-api-build-comparison` skill (`.claude/skills/provider-api-build-comparison/`). Dumps, logs and raw comparison output are in `out/task-compare-g992/<project>/` (not committed).
 
@@ -25,7 +25,7 @@ Ordered from the smallest migration to the largest (build code the migration cha
 | hibernate-orm | [report](REPORT-hibernate-orm.md) | Yes, 4 files (+12/−11), 2 of them in `local-build-plugins` | 307 tasks, identical; `local-build-plugins` 11, identical | 13 of 307 | yes | `018f16a` | 2026-11-27 01:21 | No input value or build product differs because of the distribution. The Maven plugin descriptor lists one dependency with an empty `<type>`, from a race between parallel tasks that a second baseline run reproduces (`TASK-RACE`); all classes identical |
 | spring-framework | [report](REPORT-spring-framework.md) | Yes, 6 files (+16/−62): `spring-aspects` excluded from the build, one `+=` rewritten | Root 197 → 190 (the 7 `spring-aspects` tasks removed); `buildSrc` 16, identical | 21 of 190, −7 removed | yes | `018f16a` | 2026-11-27 10:58 | The migration drops `spring-aspects` (AspectJ plugin incompatible with the targeted distribution). Otherwise no root input value or build product differs because of the distribution. In `buildSrc`, `Test.defaultCharacterEncoding` `UTF-8` → `null` (`EAGER-DEFAULT`) |
 | groovy | [report](REPORT-groovy.md) | Yes, 7 files (+13/−12), 5 of them in `build-logic` | 497 tasks, identical; `build-logic` 9, identical | 74 of 497 | yes | `8779a72` | 2026-11-25 17:57 | The migration's own edit makes javadoc receive three `-tag` options instead of one (the original code overwrote them); Javadoc HTML identical. No build-product difference attributable to the distribution; one class varies in method order between runs. In `build-logic`, the branch's Groovy DSL compiler wraps `+=` in unedited script code |
-| kotest | [report](REPORT-kotest.md) | Yes, 2 files (+18/−9), including the project's Gradle plugin | 4,046 tasks, identical; `buildSrc` 14 | 2,108 of 4,046 | **no** | `8779a72` | 2026-11-25 11:07 | **Published BOM broken**: a string template over `MavenPublication` coordinates interpolates `Property` objects (outside `assemble`). Otherwise equivalent when built at the same path |
+| kotest | [report](REPORT-kotest.md) | Yes, 2 files (+18/−9), including the project's Gradle plugin | 4,046 tasks, identical; `buildSrc` 14, identical | 1,357 of 4,046 (1,177 only because the checkout path differs) | yes | `018f16a` | 2026-11-27 11:44 | **Published BOM broken**: unchanged `buildSrc` code builds BOM coordinates with a string template over `MavenPublication` properties, which interpolates `Property` objects (outside `assemble`). No root input value differs; at the same checkout path, every differing build product follows from the migration's edits or the Gradle version |
 | kafka | [report](REPORT-kafka.md) | Yes, about 15 edits in the root `build.gradle` (+16/−15) | 456 tasks, identical | 125 of 456 | yes | `8779a72` | 2026-11-25 18:08 | One eager getter returns a different value: `JavaExec.defaultCharacterEncoding` `UTF-8` → `null` (`EAGER-DEFAULT`), no visible effect. Migrated compiler-argument code yields identical arguments; all 7,987 classes identical; jars differ only in entry timestamps |
 
 A task differs when anything recorded for it differs: an input value, an input or output file, its outcome, or the text of a property it could not read. Most differing tasks have no build-product difference; each report classifies every one.
@@ -40,7 +40,6 @@ Every difference in a report is tagged with one of these. Each report's "Basis" 
 |---|---|---|
 | `API-ADDED` | Task API | The task type declares an input property that it does not declare in the baseline build. |
 | `API-RENAME` | Task API | An input property of a Gradle task type has a different name in the two builds; its value is the same. |
-| `API-REBIND` | Compilation | Same as `API-RECOMPILE`. |
 | `API-DECLARATION` | Task API | The task type declares its inputs differently: an input property removed, or a file input normalized differently. |
 | `API-RECOMPILE` | Compilation | Unchanged build source compiles to different bytecode because a Gradle API it uses changed, e.g. an assigned property changed type. |
 | `BUILD-METADATA` | Outputs | A generated manifest or properties file embeds the build date or the Gradle version. |
@@ -48,9 +47,9 @@ Every difference in a report is tagged with one of these. Each report's "Basis" 
 | `CHECKOUT-PATH` | Comparison setup | A generated file embeds the absolute path of the checkout, and the two builds ran in different directories. |
 | `COMPILE-ORDER` | Outputs | Incremental-compilation state (`previous-compilation-data.bin`) holds the same values in a different order, and is identical between two runs of the baseline build, so the order follows the distribution. Not a build product. |
 | `COMPILE-STATE` | Outputs | Incremental-compilation state (`previous-compilation-data.bin`) differs. Not a build product. |
+| `CORE-PLUGINS` | Environment | The list of core plugins passed to the Kotlin DSL accessor generator differs between the two distributions, so the generated accessors and the package they are generated into differ. |
 | `DERIVED-CP` | Environment | Data computed from a classpath (e.g. Kotlin classpath snapshots) differs because the classpath differs. |
 | `DISK-STATE` | Comparison setup | A task outcome or a configuration-time value depends on what was on disk before the build, not on the Gradle version. |
-| `DISTRIBUTION` | Environment | Same as `GRADLE-LIBS`. |
 | `DSL-TRANSFORM` | Outputs | The branch's Groovy DSL compiler rewrites compound assignments `a += b` into `forCompoundAssignment(a) + b` wrapped in `toAssignmentResult(…)`, to support `+=` on lazy properties; 9.9.2 has no such transform. |
 | `EAGER-DEFAULT` | Task API | The old eager getter returned a computed default when nothing was set; read through the adapter, the branch's getter returns `null` because the lazy property is unset. A real change in the eager API. |
 | `EXEC-MUTATION` | Task API | A task action modifies its own input, so a value read after execution differs from the value the task started with. |
@@ -64,8 +63,6 @@ Every difference in a report is tagged with one of these. Each report's "Basis" 
 | `KOTLIN-DSL` | Environment | Classpaths of `kotlin-dsl` tasks contain the distribution's embedded Kotlin and Kotlin compiler artifacts, which differ by version. |
 | `KT-STATE` | Outputs | Kotlin incremental-compilation state (`last-build.bin`, lookup tables, shrunk classpath snapshot) differs. Not a build product. |
 | `MIGRATED` | Build logic | The difference follows from a source change made by the migration. |
-| `MIGRATED-SOURCE` | Build logic | Same as `MIGRATED`. |
-| `PROJECT-PATH` | Comparison setup | Same as `CHECKOUT-PATH`. |
 | `QUERY-ERROR` | Tool noise | The dump script could not read a property; only the error text differs, or the property appears on one side only. The property is not compared. |
 | `RUN-VARIANCE` | Outputs | Differs between two runs of the same build at the same path, e.g. test reports that record timestamps and durations. |
 | `TASK-RACE` | Project non-determinism | A task reads another task's output without depending on that task; with parallel execution, whether the output exists when the task runs varies between runs. |
@@ -87,17 +84,18 @@ Every difference in a report is tagged with one of these. Each report's "Basis" 
 | eager `options.getJFlags()` read after execution: 9.9.2 leaks the execution-time `-Xmx<maxMemory>` into the task's own options (shared list in the options copy); the branch does not. Both start javadoc with the same `-J-Xmx…` (`EXEC-MUTATION`) | `Javadoc` | groovy |
 | compound assignments `a += b` in Groovy DSL scripts compile to `forCompoundAssignment(a) + b` wrapped in `toAssignmentResult(…)` (`DSL-TRANSFORM`) | precompiled Groovy script plugin | groovy (`build-logic`), hibernate-orm (`local-build-plugins`) |
 | classpaths contain jars of the Gradle distribution itself (`gradle-api`, installation beacon; on `8779a72` also embedded Kotlin 2.4.20 vs 2.4.21) | compile tasks of plugin builds | gradle-lint-plugin, micronaut-core (`buildSrc`), detekt (`build-logic`), kotest (`buildSrc`), groovy (`build-logic`), hibernate-orm (`local-build-plugins` and the `hibernate-gradle-plugin` project), spring-framework (`buildSrc`) |
-| generated or compiled files that follow the distribution: adapter sources embedding the Gradle version; a Kotlin metadata flag and the implicit-imports compiler argument of `kotlin-dsl`; Checkstyle HTML reports naming the Gradle version | `buildSrc` / `build-logic` tasks | micronaut-core (`buildSrc`), detekt (`build-logic`), groovy (`build-logic`), hibernate-orm (`local-build-plugins`), spring-framework (`buildSrc`) |
+| generated or compiled files that follow the distribution: adapter sources embedding the Gradle version; a Kotlin metadata flag and the implicit-imports compiler argument of `kotlin-dsl`; Checkstyle HTML reports naming the Gradle version; Kotlin DSL plugin accessors generated from the distribution's core plugin list (`CORE-PLUGINS`); `Created-By` manifests and Android files with paths under the version-specific cache directory (`GRADLE-VERSION`) | `buildSrc` / `build-logic` tasks | micronaut-core (`buildSrc`), detekt (`build-logic`), groovy (`build-logic`), hibernate-orm (`local-build-plugins`), spring-framework (`buildSrc`), kotest (`buildSrc`, Android, IntelliJ plugin manifest) |
 | `previous-compilation-data.bin` differs, and is identical between two baseline runs. In micronaut-core: the same 32-bit values in a different order (`COMPILE-ORDER`); in groovy, content not inspected | `JavaCompile`, `GroovyCompile` | micronaut-core (27 tasks), groovy (9 tasks) |
 
 ## Differences not tied to the Gradle distribution
 
 | Difference | Basis | Projects |
 |---|---|---|
-| Kotlin `last-build.bin` | Holds only the time of the build; differs between two runs of the baseline build (control runs in detekt, micronaut-core and spring-framework). | gradle-lint-plugin, micronaut-core, detekt, kotest, spring-framework |
+| Kotlin `last-build.bin` | Holds only the time of the build; differs between two runs of the baseline build (control runs in detekt, micronaut-core, spring-framework and kotest). | gradle-lint-plugin, micronaut-core, detekt, kotest, spring-framework |
 | Java `previous-compilation-data.bin` | Control runs: differs between two baseline runs on 1 task in kafka, on 18 in hibernate-orm, on 20 in spring-framework. | kafka, hibernate-orm, spring-framework |
 | Maven plugin descriptor lists a project dependency with an empty `<type>` (`TASK-RACE`: the descriptor task reads the dependency's jar without depending on the jar task) | Control run: the second baseline run has the Provider API branch build's descriptor. | hibernate-orm |
-| Task outcomes that depend on what was on disk before the build (`DISK-STATE`) | Control run in detekt: the second baseline run has the Provider API branch build's outcomes. | detekt |
+| Task outcomes that depend on what was on disk before the build (`DISK-STATE`) | Control run in detekt: the second baseline run has the Provider API branch build's outcomes. In kotest, only in the same-path build. | detekt, kotest |
+| Android manifest-merger reports and resource state (`RUN-VARIANCE`) | Differ between two runs of the baseline build. | kotest |
 | Javadoc `-tag` options: one in the baseline build, three after the migration (`MIGRATED`: the original code's repeated `addStringOption('tag', …)` calls overwrote each other) | Read from `javadoc.options` on both sides; no source uses the tags, Javadoc output identical. | groovy |
 | A module removed from the build by the migration, with the code that needs it (`WORKAROUND`: the AspectJ plugin was incompatible with the targeted distribution) | Removed tasks, classpath entries and classes match the edits. | spring-framework (`spring-aspects`) |
 | Name of a synthetic local variable in a javac-compiled class (`GEN-NAME`) | Differs between two runs of the baseline build. | spring-framework |
@@ -105,8 +103,8 @@ Every difference in a report is tagged with one of these. Each report's "Basis" 
 | Order of two synthetic methods in a Groovy-compiled class | Groovy compiler non-determinism; differs between two runs of the baseline build. | groovy |
 | Jar entry timestamps | The project preserves file timestamps; entries and content are equal. | kafka |
 | Build date and commit hash in manifests | The two builds ran at different times from different commits. | gradle-lint-plugin |
-| Absolute checkout path in generated files | The two builds ran in different directories. | detekt, kotest (2,750 Kotlin/Android files), hibernate-orm (29 ANTLR-generated sources), spring-framework (`buildSrc` Checkstyle XML reports, plugin-under-test metadata) |
-| Tool noise: `toString()` text of `Javadoc` options; property query errors ("resolution without an exclusive lock") | Limitations of the dump script. | gradle-lint-plugin, detekt, groovy, kotest, kafka |
+| Absolute checkout path in generated files | The two builds ran in different directories. | detekt, kotest (1,177 tasks: Kotlin/Native and Kotlin/JS `.knf`, `.klib`, `.json` files), hibernate-orm (29 ANTLR-generated sources), spring-framework (`buildSrc` Checkstyle XML reports, plugin-under-test metadata) |
+| Tool noise: `toString()` text of `Javadoc` options; property query errors ("resolution without an exclusive lock") | Limitations of the dump script. | gradle-lint-plugin, detekt, groovy, kafka |
 
 ## Caveats that apply to all reports
 
